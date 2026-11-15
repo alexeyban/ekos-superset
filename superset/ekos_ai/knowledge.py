@@ -233,9 +233,11 @@ def describe(names: list[str], catalog: Catalog) -> str:
 
 
 # Warnings that make the rows wrong rather than doubtful: a join on no foreign key with no key on
-# either side (L002) matches each row many times and sums every measure several times over. They
-# go back to the model for repair like errors, and refuse the answer when they stay.
-BLOCKING_WARNINGS = frozenset({"L002"})
+# either side (L002) matches each row many times and sums every measure several times over; a
+# constant returned under a column's name (L013, `'Unknown' AS customer`) shows a made-up value
+# where the data is expected. They go back to the model for repair like errors, and refuse the
+# answer when they stay.
+BLOCKING_WARNINGS = frozenset({"L002", "L013"})
 
 
 def _blocks(item: dict) -> bool:

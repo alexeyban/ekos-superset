@@ -85,6 +85,14 @@ def test_a_join_that_multiplies_rows_blocks_like_an_error():
     assert knowledge.warnings(report) == [{"code": "L005", "message": "integer division"}]
 
 
+def test_a_constant_standing_in_for_a_column_blocks_like_an_error():
+    # L013 ('Unknown' AS customer): every row would show a made-up value where the question asks
+    # for the data — the demo's "revenue by customer" against a mart without a customer column.
+    report = {"findings": [
+        {"code": "L013", "severity": "warn", "message": "'Unknown' AS customer returns a constant"}]}
+    assert knowledge.errors(report) == ["L013: 'Unknown' AS customer returns a constant"]
+
+
 def test_grounding_names_only_used_tables_and_their_joins():
     cat = knowledge.catalog_from_ossie(OSSIE)
     g = knowledge.grounding(cat, ("customer", "store_sales"), {"note": "static"})
