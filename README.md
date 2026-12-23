@@ -133,8 +133,8 @@ docker run --rm -u 0 -v "$PWD/tests:/t/tests:ro" -w /t --entrypoint sh ekos-supe
   below).
 - The metadata database: `superset db upgrade` (4.1.1 → 6.1.0 keeps every dataset, metric, chart and dashboard;
   measured in EKOS's P7.3 and P7.6). Opening a dashboard in 6.1 rewrites its label colours in its
-  `json_metadata` (`shared_label_colors`, `map_label_colors`) into 6.x's form: a comparison with a bundle written
-  on 4.1.1 sees that change.
+  `json_metadata` (`shared_label_colors`, `map_label_colors`) into 6.x's form; the migration itself leaves
+  it unchanged. EKOS's drift check (RFC 0258) compares layouts and charts, not this field.
 
 ## Public sign-in (EKOS RFC 0251)
 
