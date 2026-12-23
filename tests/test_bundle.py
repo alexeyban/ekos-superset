@@ -44,6 +44,9 @@ class TermsEkos(FakeEkos):
             return VOCAB if not (arguments or {}).get("charts") else self.answer
         return super().call(tool, arguments, step=step)
 
+    def tools(self):
+        return super().tools() | {service.COMPILE_TOOL}
+
 
 SPEC = {"status": "ok", "title": "Sales", "charts": [{
     "title": "Revenue by month", "viz": "bar", "x": "month", "metric": "revenue",
@@ -144,3 +147,39 @@ def test_only_the_drawing_is_completed():
     q = service._terms_presentation({"title": "T", "viz": "line", "x": "month", "metric": "m",
                                      "dimensions": [{"name": "month"}, {"name": "customer"}]}, 1)
     assert q["group_by"] == "customer"
+
+
+# EKOS RFC 0319 (P7.7): `auto`, the default, builds from terms where EKOS offers a gold-mart vocabulary.
+
+def test_auto_builds_from_terms_when_ekos_lists_gold_marts(app, monkeypatch):
+    app.config.pop("EKOS_AI_DASHBOARD_MODE")
+    ekos = TermsEkos(compiled())
+    assert service.dashboard_mode(ekos) == ("terms", VOCAB)
+    ekos = TermsEkos(compiled())
+    wire(monkeypatch, ekos)
+    r = service.text_to_dashboard("revenue by month")
+    assert r["status"] == "ok"
+    vocab_calls = [a for t, a in ekos.calls if t == service.COMPILE_TOOL and not a.get("charts")]
+    assert len(vocab_calls) == 1, "the vocabulary is read once, not again by terms_dashboard"
+
+
+def test_auto_falls_back_to_sql_without_the_compile_tool(app):
+    app.config.pop("EKOS_AI_DASHBOARD_MODE")
+    ekos = FakeEkos()
+    assert service.dashboard_mode(ekos) == ("sql", None)
+    assert not any(t == service.COMPILE_TOOL for t, _ in ekos.calls)
+
+
+def test_auto_falls_back_to_sql_when_no_gold_mart_is_listed(app):
+    app.config["EKOS_AI_DASHBOARD_MODE"] = "auto"
+    ekos = TermsEkos(compiled())
+    ekos.call = lambda tool, arguments=None, *, step="": {"marts": []}
+    assert service.dashboard_mode(ekos) == ("sql", None)
+
+
+def test_sql_mode_never_asks_for_the_vocabulary(app):
+    app.config["EKOS_AI_DASHBOARD_MODE"] = "sql"
+    ekos = TermsEkos(compiled())
+    assert service.dashboard_mode(ekos) == ("sql", None)
+    assert ekos.calls == []
+

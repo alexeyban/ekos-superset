@@ -502,10 +502,31 @@ def _finish(ctx: Context, drafted: dict, left: dict, max_rows: int) -> dict:
             "explanation": explanation, "ekos": ekos, **_plain(frame)}
 
 
+def dashboard_mode(client) -> tuple[str, dict | None]:
+    """Which way a dashboard is built, and the gold marts' vocabulary when it is ``terms`` (EKOS RFC 0319, P7.7).
+
+    ``EKOS_AI_DASHBOARD_MODE`` is ``sql``, ``terms`` or ``auto`` (the default). ``auto`` builds from terms when EKOS
+    offers ``ekos_dashboard_compile`` and it lists at least one gold mart (a mart reaches the pipeline repository's
+    ``marts/`` through the reviewed requirement of RFC 0215 and the merge of RFC 0228); otherwise the model writes
+    SQL that EKOS checks, as before.
+    """
+    mode = str(cfg("EKOS_AI_DASHBOARD_MODE", "auto") or "auto").lower()
+    if mode == "sql":
+        return "sql", None
+    if mode != "terms" and COMPILE_TOOL not in client.tools():
+        return "sql", None
+    vocab = client.call(COMPILE_TOOL, {}, step="EKOS lists the gold marts' terms")
+    if mode != "terms" and not vocab.get("marts"):
+        return "sql", None
+    return "terms", vocab
+
+
 def text_to_dashboard(question: str) -> dict:
-    if str(cfg("EKOS_AI_DASHBOARD_MODE", "sql") or "sql").lower() == "terms":
-        return terms_dashboard(question)
-    ctx = Context(_client(), question)
+    client = _client()
+    mode, vocab = dashboard_mode(client)
+    if mode == "terms":
+        return terms_dashboard(question, client, vocab)
+    ctx = Context(client, question)
     if not ctx.names:
         return _no_tables(ctx)
     left = _spend_question()  # after EKOS answered, before any model call
@@ -729,12 +750,13 @@ def _reconcile(database, sch: str, number: int, compiled: dict) -> dict:
     return out
 
 
-def terms_dashboard(question: str) -> dict:
+def terms_dashboard(question: str, client=None, vocab: dict | None = None) -> dict:
     """EKOS RFC 0248: the model names terms from the gold marts' vocabulary, EKOS compiles every
     chart's SQL (``ekos_dashboard_compile``), each chart is reconciled with silver before anything
     is created, and what was published is written as a bundle (``EKOS_AI_BUNDLE_DIR``)."""
-    client = _client()
-    vocab = client.call(COMPILE_TOOL, {}, step="EKOS lists the gold marts' terms")
+    client = client or _client()
+    if vocab is None:
+        vocab = client.call(COMPILE_TOOL, {}, step="EKOS lists the gold marts' terms")
     marts = vocab.get("marts") or []
     if not marts:
         return {"status": "impossible", "explanation": "EKOS has no gold mart to answer from."}

@@ -58,6 +58,7 @@ columns. The person's text is delimited data (`<question>`, angle brackets remov
 | `EKOS_MCP_TOKEN_ENV` | name of the environment variable holding the bearer token (default `EKOS_MCP_TOKEN`); for the console, an API token with the **read** role |
 | `EKOS_MCP_DATABASE` | only tables of this `[[databases]]` name (optional) |
 | `EKOS_MCP_STATUS` | which business meanings to show the model: `confirmed` (default), `hypothesis` or `all` |
+| `EKOS_AI_DASHBOARD_MODE` | how a dashboard is built: `auto` (default) uses `terms` when EKOS offers `ekos_dashboard_compile` and it lists a gold mart, else `sql`; `terms`: the model names terms only, EKOS compiles each chart's SQL and every chart is reconciled with silver before anything is created (EKOS RFC 0248); `sql`: the model writes each chart's SQL and EKOS checks it |
 | `EKOS_MCP_TIMEOUT` | seconds per EKOS call (default 30) |
 | `EKOS_AI_DIALECT` | the engine for EKOS's checks and the guard: `postgres` (default), `trino`, `oracle`, `duckdb` (EKOS 1.6.0+), … An EKOS that does not know the dialect is an error, never a passed check |
 | `EKOS_AI_DATABASE` | name of the Superset database connection to query (use a **read-only role**) |
