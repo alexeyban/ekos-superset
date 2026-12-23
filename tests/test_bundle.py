@@ -183,3 +183,13 @@ def test_sql_mode_never_asks_for_the_vocabulary(app):
     assert service.dashboard_mode(ekos) == ("sql", None)
     assert ekos.calls == []
 
+
+def test_auto_keeps_sql_when_superset_does_not_query_through_trino(app):
+    # Found live on the Dolibarr estate: its gold marts are DuckDB (RFC 0259), and EKOS compiles terms for the
+    # plan's Trino catalog ("Catalog \"iceberg\" does not exist").
+    app.config.pop("EKOS_AI_DASHBOARD_MODE")
+    app.config["EKOS_AI_DIALECT"] = "duckdb"
+    ekos = TermsEkos(compiled())
+    assert service.dashboard_mode(ekos) == ("sql", None)
+    assert ekos.calls == []
+

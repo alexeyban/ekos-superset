@@ -507,13 +507,15 @@ def dashboard_mode(client) -> tuple[str, dict | None]:
 
     ``EKOS_AI_DASHBOARD_MODE`` is ``sql``, ``terms`` or ``auto`` (the default). ``auto`` builds from terms when EKOS
     offers ``ekos_dashboard_compile`` and it lists at least one gold mart (a mart reaches the pipeline repository's
-    ``marts/`` through the reviewed requirement of RFC 0215 and the merge of RFC 0228); otherwise the model writes
-    SQL that EKOS checks, as before.
+    ``marts/`` through the reviewed requirement of RFC 0215 and the merge of RFC 0228) **and** this Superset queries
+    through Trino: the tool compiles each chart for the plan's Trino catalog, and the reconciliation reads silver in
+    the same engine. Gold marts on DuckDB (RFC 0259) stay on the checked-SQL path. Otherwise the model writes SQL
+    that EKOS checks, as before.
     """
     mode = str(cfg("EKOS_AI_DASHBOARD_MODE", "auto") or "auto").lower()
     if mode == "sql":
         return "sql", None
-    if mode != "terms" and COMPILE_TOOL not in client.tools():
+    if mode != "terms" and (_dialect() != "trino" or COMPILE_TOOL not in client.tools()):
         return "sql", None
     vocab = client.call(COMPILE_TOOL, {}, step="EKOS lists the gold marts' terms")
     if mode != "terms" and not vocab.get("marts"):
