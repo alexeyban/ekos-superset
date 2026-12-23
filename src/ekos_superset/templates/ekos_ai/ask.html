@@ -22,7 +22,7 @@
   <div id="live"></div>
   <div id="out"></div>
 </div>
-<script>
+<script nonce="{% if csp_nonce is defined %}{{ csp_nonce() }}{% endif %}">
 (function () {
   var out = document.getElementById("out"), busy = document.getElementById("busy"), live = document.getElementById("live");
   function el(tag, text, cls) { var e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; }
