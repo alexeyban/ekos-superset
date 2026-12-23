@@ -1,37 +1,42 @@
 name: Image
+# EKOS RFC 0319: the official apache/superset image with the EKOS package installed. Every build proves the image
+# changes none of Superset's own files, then runs the package's tests inside it. Images are tagged
+# <superset version>-ekos.<run>; `latest` stays on the 4.1.1 fork's last image until deployments move.
 on:
   push:
-    branches: [ekos-4.1.1]
-    tags: ["ekos-v*"]
+    branches: [studio]
+    tags: ["studio-v*"]
+  pull_request:
+    branches: [studio]
   workflow_dispatch: {}
 permissions:
   contents: read
   packages: write
+env:
+  SUPERSET_VERSION: "6.1.0"
 jobs:
-  test:
+  build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Unit tests in the official image
+      - name: Build
+        run: docker build --build-arg SUPERSET_VERSION="$SUPERSET_VERSION" -t ekos-superset:ci .
+      - name: No patches to Superset
+        run: scripts/check-no-patches.sh ekos-superset:ci "apache/superset:$SUPERSET_VERSION"
+      - name: Tests in the built image
         run: |
-          docker run --rm -u 0 -v "$PWD/superset/ekos_ai:/app/superset/ekos_ai:ro" \
-            -v "$PWD/tests/unit_tests/ekos_ai:/t:ro" -v "$PWD/requirements/ekos-image.txt:/r.txt:ro" \
-            apache/superset:4.1.1 \
-            sh -c 'pip install -q pytest -r /r.txt && cd /app && python -m pytest -q -p no:cacheprovider --noconftest /t'
-  image:
-    needs: test
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build and push
+          docker run --rm -u 0 -v "$PWD/tests:/t/tests:ro" -w /t --entrypoint sh ekos-superset:ci -c \
+            'uv pip install -q --python /app/.venv/bin/python pytest pytest-mock freezegun \
+             && /app/.venv/bin/python -m pytest -q -p no:cacheprovider --noconftest tests'
+      - name: Push
+        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          tag="4.1.1-ekos.${GITHUB_RUN_NUMBER}"
+          tag="${SUPERSET_VERSION}-ekos.${GITHUB_RUN_NUMBER}"
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker build -f Dockerfile.ekos -t "$image:$tag" -t "$image:latest" .
+          docker tag ekos-superset:ci "$image:$tag"
           docker push "$image:$tag"
-          docker push "$image:latest"
           echo "pushed $image:$tag"

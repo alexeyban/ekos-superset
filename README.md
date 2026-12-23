@@ -1,215 +1,155 @@
-<!--
-Licensed to the Apache Software Foundation (ASF) under one
-or more contributor license agreements.  See the NOTICE file
-distributed with this work for additional information
-regarding copyright ownership.  The ASF licenses this file
-to you under the Apache License, Version 2.0 (the
-"License"); you may not use this file except in compliance
-with the License.  You may obtain a copy of the License at
+# EKOS in Apache Superset
 
-  http://www.apache.org/licenses/LICENSE-2.0
+**Ask (AI)**, text-to-SQL and text-to-dashboard grounded and checked by EKOS, as a Python package for an
+**unmodified** Apache Superset (EKOS RFC 0319). This repository was a fork of Superset up to 4.1.1 (tag
+`ekos-4.1.1-fork`); since Superset 6.1.0 it holds only the package, its tests and the image definition, and the
+image changes none of Superset's own files (`scripts/check-no-patches.sh`, `PATCHES.md`).
 
-Unless required by applicable law or agreed to in writing,
-software distributed under the License is distributed on an
-"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-KIND, either express or implied.  See the License for the
-specific language governing permissions and limitations
-under the License.
--->
+```python
+# superset_config.py
+EKOS_AI_ENABLED = True
+from ekos_superset.register import register as FLASK_APP_MUTATOR
+```
 
-# Superset
+`register` adds the Ask API (`/api/v1/ekos_ai/…`) and the "Ask (AI)" page (`/ekos-ai/`), which the fork's one
+patched upstream file used to do. If `superset_config.py` already has a `FLASK_APP_MUTATOR`, call `register(app)`
+from it.
 
-[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
-[![GitHub release (latest SemVer)](https://img.shields.io/github/v/release/apache/superset?sort=semver)](https://github.com/apache/superset/tree/latest)
-[![Build Status](https://github.com/apache/superset/workflows/Python/badge.svg)](https://github.com/apache/superset/actions)
-[![PyPI version](https://badge.fury.io/py/apache-superset.svg)](https://badge.fury.io/py/apache-superset)
-[![Coverage Status](https://codecov.io/github/apache/superset/coverage.svg?branch=master)](https://codecov.io/github/apache/superset)
-[![PyPI](https://img.shields.io/pypi/pyversions/apache-superset.svg?maxAge=2592000)](https://pypi.python.org/pypi/apache-superset)
-[![Get on Slack](https://img.shields.io/badge/slack-join-orange.svg)](http://bit.ly/join-superset-slack)
-[![Documentation](https://img.shields.io/badge/docs-apache.org-blue.svg)](https://superset.apache.org)
+## Answers come from EKOS
 
-<picture width="500">
-  <source
-    width="600"
-    media="(prefers-color-scheme: dark)"
-    src="https://superset.apache.org/img/superset-logo-horiz-dark.svg"
-    alt="Superset logo (dark)"
-  />
-  <img
-    width="600"
-    src="https://superset.apache.org/img/superset-logo-horiz-apache.svg"
-    alt="Superset logo (light)"
-  />
-</picture>
+Every question is answered from the knowledge EKOS compiled, read over MCP (`ekos_mcp.py`,
+`knowledge.py`). Superset never reads the database's own catalog for this, and there is no
+fallback: when EKOS cannot be reached, or has compiled no tables, nothing is answered.
 
-A modern, enterprise-ready business intelligence web application.
+For each question:
 
-[**Why Superset?**](#why-superset) |
-[**Supported Databases**](#supported-databases) |
-[**Installation and Configuration**](#installation-and-configuration) |
-[**Release Notes**](https://github.com/apache/superset/blob/master/RELEASING/README.md#release-notes-for-recent-releases) |
-[**Get Involved**](#get-involved) |
-[**Contributor Guide**](#contributor-guide) |
-[**Resources**](#resources) |
-[**Organizations Using Superset**](https://github.com/apache/superset/blob/master/RESOURCES/INTHEWILD.md)
+1. **Schema from EKOS.** `ekos_ossie_export` gives the compiled tables with their descriptions,
+   synonyms, columns, primary keys and foreign-key joins, each with its ledger id and evidence
+   (cached 5 minutes). `EKOS_AI_TABLES` narrows it; a table EKOS has not compiled cannot be queried.
+2. **Relevant tables.** `ekos_search` ranks the question's words, combined with matches on names,
+   synonyms and descriptions; tables joined by a foreign key to the best ones come along.
+3. **Engine rules.** `ekos_sql_check` with only `dialect` returns the engine's rules (row limits,
+   integer division, quoting, dates). They go into the prompt.
+4. **SQL is written by EKOS** when the endpoint offers `ekos_sql_generate` (EKOS RFC 0250): EKOS's
+   own text-to-SQL agent, measured on BIRD, writes the query from the compiled schema and probes the
+   live database read-only; Superset only applies its guard and runs it. Otherwise (and for
+   dashboard charts) **the model proposes** SQL or chart specs from that schema only, as JSON. It
+   sees names and meanings, **never row values**.
+5. **Checks.** `guard.check_sql` (one read-only SELECT over EKOS's tables, no system schema, no
+   file/sleep/dblink functions, a row limit), then `ekos_sql_check` against the compiled schema
+   (unknown columns with the nearest real names, joins off the foreign keys, dialect mistakes).
+   An error goes back to the model once; if it is still there, the question is refused with EKOS's
+   findings and nothing runs. For a dashboard, every chart's SQL goes through the same checks.
+6. **The answer** carries an `ekos` block: the tables used (ledger id, description, evidence), the
+   foreign-key joins between them, the check's warnings and its note. The page shows it under
+   "From EKOS".
 
-## Why Superset?
+The query then runs with a deadline (`EKOS_AI_QUERY_TIMEOUT`, 15 s): PostgreSQL's `statement_timeout`, or
+for DuckDB, which has none, `interrupt()` from a timer (`deadline.py`). Dashboards are built with Superset's own
+commands, owned by the caller, after `planner.form_data` checks each spec against its result's
+columns. The person's text is delimited data (`<question>`, angle brackets removed, 600 characters).
 
-Superset is a modern data exploration and data visualization platform. Superset can replace or augment proprietary business intelligence tools for many teams. Superset integrates well with a variety of data sources.
+## Configuration (`superset_config.py`)
 
-Superset provides:
+| Key | Meaning |
+|---|---|
+| `EKOS_AI_ENABLED` | off by default; nothing is registered when false |
+| `EKOS_MCP_URL` | the EKOS MCP endpoint: `ekos mcp serve --http <addr>` (`http://host:port/mcp`) or a console project's gateway (`https://<console>/mcp/<tenant>/<project>`) |
+| `EKOS_MCP_TOKEN_ENV` | name of the environment variable holding the bearer token (default `EKOS_MCP_TOKEN`); for the console, an API token with the **read** role |
+| `EKOS_MCP_DATABASE` | only tables of this `[[databases]]` name (optional) |
+| `EKOS_MCP_STATUS` | which business meanings to show the model: `confirmed` (default), `hypothesis` or `all` |
+| `EKOS_MCP_TIMEOUT` | seconds per EKOS call (default 30) |
+| `EKOS_AI_DIALECT` | the engine for EKOS's checks and the guard: `postgres` (default), `trino`, `oracle`, `duckdb` (EKOS 1.6.0+), … An EKOS that does not know the dialect is an error, never a passed check |
+| `EKOS_AI_DATABASE` | name of the Superset database connection to query (use a **read-only role**) |
+| `EKOS_AI_SCHEMA` | schema the queries run in |
+| `EKOS_AI_TABLES` | comma list of tables the model may use, out of those EKOS knows (recommended) |
+| `EKOS_AI_MODEL`, `EKOS_AI_BASE_URL` | Anthropic Messages API |
+| `EKOS_AI_KEY_ENV` | name of the environment variable holding the model key (default `ANTHROPIC_API_KEY`) |
+| `EKOS_AI_MAX_ROWS` | row limit (default 200) |
+| `EKOS_AI_QUERY_TIMEOUT` | seconds a query may run (default 15) |
+| `EKOS_AI_PER_USER_PER_DAY` | questions (SQL or dashboard) per Superset user per UTC day (default 5) |
+| `EKOS_AI_PER_DAY` | questions per day for the whole instance (default 50) |
 
-- A **no-code interface** for building charts quickly
-- A powerful, web-based **SQL Editor** for advanced querying
-- A **lightweight semantic layer** for quickly defining custom dimensions and metrics
-- Out of the box support for **nearly any SQL** database or data engine
-- A wide array of **beautiful visualizations** to showcase your data, ranging from simple bar charts to geospatial visualizations
-- Lightweight, configurable **caching layer** to help ease database load
-- Highly extensible **security roles and authentication** options
-- An **API** for programmatic customization
-- A **cloud-native architecture** designed from the ground up for scale
+Permissions: the `EkosAI` resource (`can read` for SQL, `can write` for dashboards); Admin has both.
 
-## Screenshots & Gifs
+The EKOS tools used are all read-only and in the console's scoped set: `ekos_ossie_export`,
+`ekos_search`, `ekos_sql_check`, and `ekos_sql_generate` when the project turns it on
+(it calls a model; EKOS and the console cap it too).
 
-**Video Overview**
-<!-- File hosted here https://github.com/apache/superset-site/raw/lfs/superset-video-4k.mp4 -->
-[superset-video-4k.webm](https://github.com/apache/superset/assets/812905/da036bc2-150c-4ee7-80f9-75e63210ff76)
+## DuckDB gold marts (EKOS RFC 0259)
 
-<br/>
+The image ships `duckdb` and `duckdb-engine` at the versions in `requirements/ekos-image.txt`
+(DuckDB 1.5.6, the release the lakehouse writes the marts with; a reader older than the writer
+cannot open the file, so bump both together). Add the connection in Superset with
 
-**Large Gallery of Visualizations**
+- SQLAlchemy URI: `duckdb:////marts/marts.duckdb`
+- Advanced → Other → Engine parameters:
 
-<kbd><img title="Gallery" src="https://superset.apache.org/img/screenshots/gallery.jpg"/></kbd><br/>
+  ```json
+  {"connect_args": {"read_only": true,
+                    "config": {"enable_external_access": false, "lock_configuration": true}}}
+  ```
 
-**Craft Beautiful, Dynamic Dashboards**
+and set `EKOS_AI_DIALECT = "duckdb"` (or `"dialect": "duckdb"` on the source in `EKOS_AI_SOURCES`).
+No Superset setting is needed for these parameters. Both settings go in `config`, which DuckDB
+applies when it opens the file: with `lock_configuration` no later `SET` can undo them, and with
+`enable_external_access = false` DuckDB refuses `read_csv('/etc/passwd')`, `ATTACH`, `COPY … TO`
+and `INSTALL` with a permission error (checked in the image). Do not add other `config` keys:
+duckdb-engine sets keys DuckDB does not know at open time with `SET` after opening, which the lock
+refuses.
 
-<kbd><img title="View Dashboards" src="https://superset.apache.org/img/screenshots/slack_dash.jpg"/></kbd><br/>
+The guard is the second barrier. For every dialect it refuses DuckDB's file and network table
+functions (`read_csv*`, `read_parquet`, `read_json*`, `read_text`, `read_blob`, `glob`,
+`iceberg_scan`, `delta_scan`, `parquet_*`, `sniff_csv`, `query`, `query_table`), `getenv`, the
+statements `ATTACH`, `DETACH`, `COPY`, `EXPORT`, `IMPORT`, `INSTALL`, `LOAD`, `PRAGMA`, `SET`,
+`RESET`, `CALL` (by their first word, before parsing), a string used as a table (`FROM '/etc/passwd'`),
+and the `system` / `temp` catalogs.
 
-**No-Code Chart Builder**
+## Not done yet
 
-<kbd><img title="Slice & dice your data" src="https://superset.apache.org/img/screenshots/explore.jpg"/></kbd><br/>
+The abuse/ban policy of EKOS RFC 0249 is not wired in here (the daily limits are); until it is,
+keep the instance behind sign-in. The two limits are checked then counted, so two requests at the
+same moment can pass one over the limit. Question text is sent to the model provider.
+`ekos_sql_check` is static: it cannot see value spellings or row counts.
 
-**Powerful SQL Editor**
+## Build
 
-<kbd><img title="SQL Lab" src="https://superset.apache.org/img/screenshots/sql_lab.jpg"/></kbd><br/>
+`Dockerfile` installs the package and the drivers in `requirements/ekos-image.txt` into the official
+`apache/superset` image (`SUPERSET_VERSION`, 6.1.0). The tests run in the built image: `tests/` (a fake EKOS and a
+scripted model; no network, no model calls). `scripts/check-no-patches.sh <image> apache/superset:<version>`
+compares every file of Superset's own code in both images and fails on any difference.
 
-## Supported Databases
+```bash
+docker build -t ekos-superset:dev .
+scripts/check-no-patches.sh ekos-superset:dev apache/superset:6.1.0
+docker run --rm -u 0 -v "$PWD/tests:/t/tests:ro" -w /t --entrypoint sh ekos-superset:dev -c \
+  'uv pip install -q --python /app/.venv/bin/python pytest pytest-mock freezegun && /app/.venv/bin/python -m pytest -q --noconftest tests'
+```
 
-Superset can query data from any SQL-speaking datastore or data engine (Presto, Trino, Athena, [and more](https://superset.apache.org/docs/configuration/databases)) that has a Python DB-API driver and a SQLAlchemy dialect.
+### Upgrading from the 4.1.1 fork
 
-Here are some of the major database solutions that are supported:
+- Set `FLASK_APP_MUTATOR` as above; every `EKOS_AI_*` setting keeps its name and meaning.
+- Module paths: `ekos_superset.<x>` is now `ekos_superset.<x>` (the sign-in middleware and the role script
+  below).
+- The metadata database: `superset db upgrade` (4.1.1 → 6.1.0 keeps every dataset, metric, chart and dashboard;
+  measured in EKOS's P7.3 and P7.6). Opening a dashboard in 6.1 rewrites its label colours in its
+  `json_metadata` (`shared_label_colors`, `map_label_colors`) into 6.x's form: a comparison with a bundle written
+  on 4.1.1 sees that change.
 
-<p align="center">
-  <img src="https://superset.apache.org/img/databases/redshift.png" alt="redshift" border="0" width="200"/>
-  <img src="https://superset.apache.org/img/databases/google-biquery.png" alt="google-biquery" border="0" width="200"/>
-  <img src="https://superset.apache.org/img/databases/snowflake.png" alt="snowflake" border="0" width="200"/>
-  <img src="https://superset.apache.org/img/databases/trino.png" alt="trino" border="0" width="150" />
-  <img src="https://superset.apache.org/img/databases/presto.png" alt="presto" border="0" width="200"/>
-  <img src="https://superset.apache.org/img/databases/databricks.png" alt="databricks" border="0" width="160" />
-  <img src="https://superset.apache.org/img/databases/druid.png" alt="druid" border="0" width="200" />
-  <img src="https://superset.apache.org/img/databases/firebolt.png" alt="firebolt" border="0" width="200" />
-  <img src="https://superset.apache.org/img/databases/timescale.png" alt="timescale" border="0" width="200" />
-  <img src="https://superset.apache.org/img/databases/rockset.png" alt="rockset" border="0" width="200" />
-  <img src="https://superset.apache.org/img/databases/postgresql.png" alt="postgresql" border="0" width="200" />
-  <img src="https://superset.apache.org/img/databases/mysql.png" alt="mysql" border="0" width="200" />
-  <img src="https://superset.apache.org/img/databases/mssql-server.png" alt="mssql-server" border="0" width="200" />
-  <img src="https://superset.apache.org/img/databases/ibm-db2.svg" alt="db2" border="0" width="220" />
-  <img src="https://superset.apache.org/img/databases/sqlite.png" alt="sqlite" border="0" width="200" />
-  <img src="https://superset.apache.org/img/databases/sybase.png" alt="sybase" border="0" width="200" />
-  <img src="https://superset.apache.org/img/databases/mariadb.png" alt="mariadb" border="0" width="200" />
-  <img src="https://superset.apache.org/img/databases/vertica.png" alt="vertica" border="0" width="200" />
-  <img src="https://superset.apache.org/img/databases/oracle.png" alt="oracle" border="0" width="200" />
-  <img src="https://superset.apache.org/img/databases/firebird.png" alt="firebird" border="0" width="200" />
-  <img src="https://superset.apache.org/img/databases/greenplum.png" alt="greenplum" border="0" width="200"  />
-  <img src="https://superset.apache.org/img/databases/clickhouse.png" alt="clickhouse" border="0" width="200" />
-  <img src="https://superset.apache.org/img/databases/exasol.png" alt="exasol" border="0" width="160" />
-  <img src="https://superset.apache.org/img/databases/monet-db.png" alt="monet-db" border="0" width="200"  />
-  <img src="https://superset.apache.org/img/databases/apache-kylin.png" alt="apache-kylin" border="0" width="80"/>
-  <img src="https://superset.apache.org/img/databases/hologres.png" alt="hologres" border="0" width="80"/>
-  <img src="https://superset.apache.org/img/databases/netezza.png" alt="netezza" border="0" width="80"/>
-  <img src="https://superset.apache.org/img/databases/pinot.png" alt="pinot" border="0" width="200" />
-  <img src="https://superset.apache.org/img/databases/teradata.png" alt="teradata" border="0" width="200" />
-  <img src="https://superset.apache.org/img/databases/yugabyte.png" alt="yugabyte" border="0" width="200" />
-  <img src="https://superset.apache.org/img/databases/databend.png" alt="databend" border="0" width="200" />
-  <img src="https://superset.apache.org/img/databases/starrocks.png" alt="starrocks" border="0" width="200" />
-  <img src="https://superset.apache.org/img/databases/doris.png" alt="doris" border="0" width="200" />
-  <img src="https://superset.apache.org/img/databases/oceanbase.svg" alt="oceanbase" border="0" width="220" />
-</p>
+## Public sign-in (EKOS RFC 0251)
 
-**A more comprehensive list of supported databases** along with the configuration instructions can be found [here](https://superset.apache.org/docs/configuration/databases).
+Behind Azure Container Apps' authentication (require sign-in), `ekos_superset.remote_user.PlatformUser`
+turns `X-MS-CLIENT-PRINCIPAL-IDP` / `-NAME` into `REMOTE_USER` (`<idp>:<name>`, e.g. `github:octocat`):
 
-Want to add support for your datastore or data engine? Read more [here](https://superset.apache.org/docs/frequently-asked-questions#does-superset-work-with-insert-database-engine-here) about the technical requirements.
+```python
+from flask_appbuilder.security.manager import AUTH_REMOTE_USER
+from ekos_superset.remote_user import PlatformUser
+AUTH_TYPE = AUTH_REMOTE_USER
+AUTH_USER_REGISTRATION = True
+AUTH_USER_REGISTRATION_ROLE = "EkosPublic"
+ADDITIONAL_MIDDLEWARE = [PlatformUser]
+```
 
-## Installation and Configuration
-
-[Extended documentation for Superset](https://superset.apache.org/docs/installation/docker-compose)
-
-## Get Involved
-
-- Ask and answer questions on [StackOverflow](https://stackoverflow.com/questions/tagged/apache-superset) using the **apache-superset** tag
-- [Join our community's Slack](http://bit.ly/join-superset-slack)
-  and please read our [Slack Community Guidelines](https://github.com/apache/superset/blob/master/CODE_OF_CONDUCT.md#slack-community-guidelines)
-- [Join our dev@superset.apache.org Mailing list](https://lists.apache.org/list.html?dev@superset.apache.org). To join, simply send an email to [dev-subscribe@superset.apache.org](mailto:dev-subscribe@superset.apache.org)
-- If you want to help troubleshoot GitHub Issues involving the numerous database drivers that Superset supports, please consider adding your name and the databases you have access to on the [Superset Database Familiarity Rolodex](https://docs.google.com/spreadsheets/d/1U1qxiLvOX0kBTUGME1AHHi6Ywel6ECF8xk_Qy-V9R8c/edit#gid=0)
-- Join Superset's Town Hall and [Operational Model](https://preset.io/blog/the-superset-operational-model-wants-you/) recurring meetings.  Meeting info is available on the [Superset Community Calendar](https://superset.apache.org/community)
-
-## Contributor Guide
-
-Interested in contributing? Check out our
-[CONTRIBUTING.md](https://github.com/apache/superset/blob/master/CONTRIBUTING.md)
-to find resources around contributing along with a detailed guide on
-how to set up a development environment.
-
-## Resources
-
-- [Superset "In the Wild"](https://github.com/apache/superset/blob/master/RESOURCES/INTHEWILD.md) - open a PR to add your org to the list!
-- [Feature Flags](https://github.com/apache/superset/blob/master/RESOURCES/FEATURE_FLAGS.md) - the status of Superset's Feature Flags.
-- [Standard Roles](https://github.com/apache/superset/blob/master/RESOURCES/STANDARD_ROLES.md) - How RBAC permissions map to roles.
-- [Superset Wiki](https://github.com/apache/superset/wiki) - Tons of additional community resources: best practices, community content and other information.
-- [Superset SIPs](https://github.com/orgs/apache/projects/170) - The status of Superset's SIPs (Superset Improvement Proposals) for both consensus and implementation status.
-
-Understanding the Superset Points of View
-
-- [The Case for Dataset-Centric Visualization](https://preset.io/blog/dataset-centric-visualization/)
-- [Understanding the Superset Semantic Layer](https://preset.io/blog/understanding-superset-semantic-layer/)
-
-- Getting Started with Superset
-  - [Superset in 2 Minutes using Docker Compose](https://superset.apache.org/docs/installation/docker-compose#installing-superset-locally-using-docker-compose)
-  - [Installing Database Drivers](https://superset.apache.org/docs/configuration/databases#installing-database-drivers)
-  - [Building New Database Connectors](https://preset.io/blog/building-database-connector/)
-  - [Create Your First Dashboard](https://superset.apache.org/docs/using-superset/creating-your-first-dashboard/)
-  - [Comprehensive Tutorial for Contributing Code to Apache Superset
-  ](https://preset.io/blog/tutorial-contributing-code-to-apache-superset/)
-- [Resources to master Superset by Preset](https://preset.io/resources/)
-
-- Deploying Superset
-  - [Official Docker image](https://hub.docker.com/r/apache/superset)
-  - [Helm Chart](https://github.com/apache/superset/tree/master/helm/superset)
-
-- Recordings of Past [Superset Community Events](https://preset.io/events)
-  - [Mixed Time Series Charts](https://preset.io/events/mixed-time-series-visualization-in-superset-workshop/)
-  - [How the Bing Team Customized Superset for the Internal Self-Serve Data & Analytics Platform](https://preset.io/events/how-the-bing-team-heavily-customized-superset-for-their-internal-data/)
-  - [Live Demo: Visualizing MongoDB and Pinot Data using Trino](https://preset.io/events/2021-04-13-visualizing-mongodb-and-pinot-data-using-trino/)
-  - [Introduction to the Superset API](https://preset.io/events/introduction-to-the-superset-api/)
-  - [Building a Database Connector for Superset](https://preset.io/events/2021-02-16-building-a-database-connector-for-superset/)
-
-- Visualizations
-  - [Creating Viz Plugins](https://superset.apache.org/docs/contributing/creating-viz-plugins/)
-  - [Managing and Deploying Custom Viz Plugins](https://medium.com/nmc-techblog/apache-superset-manage-custom-viz-plugins-in-production-9fde1a708e55)
-  - [Why Apache Superset is Betting on Apache ECharts](https://preset.io/blog/2021-4-1-why-echarts/)
-
-- [Superset API](https://superset.apache.org/docs/rest-api)
-
-## Repo Activity
-
-<a href="https://next.ossinsight.io/widgets/official/compose-last-28-days-stats?repo_id=39464018" target="_blank" align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://next.ossinsight.io/widgets/official/compose-last-28-days-stats/thumbnail.png?repo_id=39464018&image_size=auto&color_scheme=dark" width="655" height="auto" />
-    <img alt="Performance Stats of apache/superset - Last 28 days" src="https://next.ossinsight.io/widgets/official/compose-last-28-days-stats/thumbnail.png?repo_id=39464018&image_size=auto&color_scheme=light" width="655" height="auto" />
-  </picture>
-</a>
-
-<!-- Made with [OSS Insight](https://ossinsight.io/) -->
-
-<!-- telemetry/analytics pixel: -->
-<img referrerpolicy="no-referrer-when-downgrade" src="https://static.scarf.sh/a.png?x-pxid=bc1c90cd-bc04-4e11-8c7b-289fb2839492" />
+After `superset init`, `python -m ekos_superset.public_role` creates `EkosPublic` (Gamma without SQL
+Lab, plus Ask (AI) and access to `EKOS_AI_DATABASE`) and makes the `EKOS_ADMINS` sign-in names Admin.
+Only behind that authentication: it strips the headers from outside requests.

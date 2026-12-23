@@ -1,0 +1,166 @@
+{% extends "appbuilder/base.html" %}
+{# Superset 6.1's login page posts an event to /superset/log/ before anyone has signed in; that is refused and
+   leaves "Access is Denied" queued in the session. Superset's own pages never show queued messages, so this
+   server-rendered page would show it as its first one. The page reports its own errors, so it takes the
+   queued messages and shows none (EKOS RFC 0319, P7.6). #}
+{% block messages %}{% set _ = get_flashed_messages() %}{% endblock %}
+{% block content %}
+<div class="container" style="max-width:960px">
+  <h2>Ask your data</h2>
+  <p class="text-muted">Describe what you want to know. Answers come from EKOS: the model sees
+  only the tables, columns, meanings and joins EKOS compiled (never row values), and every query
+  is checked by EKOS before it runs. Questions become one checked, read-only SELECT; dashboards
+  are built from validated chart specs.</p>
+  <p id="src-row" style="display:none">Data: <select id="src" class="form-control" style="display:inline-block;width:auto"></select></p>
+  <textarea id="q" class="form-control" rows="3" maxlength="600"
+    placeholder="e.g. Total invoiced per business partner"></textarea>
+  <p style="margin-top:10px">
+    <button id="sql" class="btn btn-primary">Answer with SQL</button>
+    <button id="dash" class="btn btn-default">Build a dashboard</button>
+    <span id="busy" class="text-muted" style="margin-left:10px"></span>
+  </p>
+  <div id="live"></div>
+  <div id="out"></div>
+</div>
+<script>
+(function () {
+  var out = document.getElementById("out"), busy = document.getElementById("busy"), live = document.getElementById("live");
+  function el(tag, text, cls) { var e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; }
+  function render(r) {
+    out.replaceChildren();
+    if (r.explanation) out.appendChild(el("p", r.explanation));
+    if (r.question_back) out.appendChild(el("p", "Question back: " + r.question_back, "text-warning"));
+    if (r.status && r.status !== "ok") out.appendChild(el("p", "Status: " + r.status, "text-danger"));
+    if (r.sql) { out.appendChild(el("pre", r.sql)); }
+    if (r.url) { var a = el("a", "Open dashboard: " + r.title); a.href = r.url; out.appendChild(a); }
+    if (r.charts) { var ul = el("ul"); r.charts.forEach(function (c) { ul.appendChild(el("li", c)); }); out.appendChild(ul); }
+    if (r.columns) {
+      var t = el("table", undefined, "table table-condensed table-striped"), h = el("tr");
+      r.columns.forEach(function (c) { h.appendChild(el("th", c)); }); t.appendChild(h);
+      r.rows.forEach(function (row) { var tr = el("tr"); row.forEach(function (v) { tr.appendChild(el("td", v === null ? "" : v)); }); t.appendChild(tr); });
+      out.appendChild(t);
+    }
+    if (r.ekos_error) renderError(r.ekos_error);
+    if (r.ekos) renderEkos(r.ekos);
+    if (r.ekos_log && r.ekos_log.length) renderLog(r.ekos_log);
+  }
+  function renderError(e) {
+    var box = el("div", undefined, "alert alert-danger");
+    box.appendChild(el("strong", "Why it was not answered"));
+    var dl = el("dl", undefined, "dl-horizontal");
+    [["Step", e.step], ["EKOS endpoint", e.endpoint], ["What happened", e.cause],
+     ["After", e.elapsed_ms !== undefined ? (e.elapsed_ms / 1000).toFixed(1) + " s" : undefined],
+     ["What to do", e.hint]].forEach(function (p) {
+      if (p[1] === undefined || p[1] === null || p[1] === "") return;
+      dl.appendChild(el("dt", p[0])); dl.appendChild(el("dd", String(p[1])));
+    });
+    box.appendChild(dl);
+    out.appendChild(box);
+  }
+  // Every call behind the answer, in order: what EKOS was asked, how long it took, what came back.
+  function renderLog(log, target, title) {
+    var box = el("div", undefined, "panel panel-default");
+    var head = el("div", undefined, "panel-heading");
+    var total = log.reduce(function (s, x) { return s + (x.ms || 0); }, 0);
+    head.appendChild(el("strong", (title || "How EKOS answered") + ": " + log.length + " steps, " + (total / 1000).toFixed(1) + " s"));
+    box.appendChild(head);
+    var t = el("table", undefined, "table table-condensed small"), h = el("tr");
+    ["#", "Step", "EKOS tool / call", "Arguments", "Time", "Result"].forEach(function (c) { h.appendChild(el("th", c)); });
+    t.appendChild(h);
+    log.forEach(function (x, i) {
+      if (!x) return;
+      var tr = el("tr", undefined, x.ok === false ? "danger" : (x.running ? "info" : ""));
+      tr.appendChild(el("td", String(i + 1)));
+      tr.appendChild(el("td", x.step || ""));
+      tr.appendChild(el("td", x.tool || x.method || ""));
+      var args = el("td"); if (x.arguments && x.arguments !== "{}") args.appendChild(el("code", x.arguments)); tr.appendChild(args);
+      tr.appendChild(el("td", x.running ? ((Date.now() - x.since) / 1000).toFixed(1) + " s…" : (x.ms !== undefined ? x.ms + " ms" : "")));
+      tr.appendChild(el("td", x.running ? "running…" : x.ok === false ? "failed: " + (x.error || "") : (x.summary || "ok") + ((x.notes || []).length ? " — EKOS note: " + x.notes.join(" ") : "")));
+      t.appendChild(tr);
+    });
+    var wrap = el("div"); wrap.style.overflowX = "auto"; wrap.appendChild(t);
+    box.appendChild(wrap);
+    (target || out).appendChild(box);
+  }
+  // The steps of the question being answered, as EKOS reports them (start, then result).
+  var steps = [], ticker = null;
+  function showLive() {
+    live.replaceChildren();
+    if (steps.length) renderLog(steps, live, "EKOS is working");
+    var now = steps.filter(function (x) { return x && x.running; }).pop();
+    busy.textContent = now ? "Working: " + now.step + "…" : "Working…";
+  }
+  function onEvent(e) {
+    if (e.type === "start") { steps[e.i] = Object.assign({running: true, since: Date.now()}, e.entry); showLive(); }
+    else if (e.type === "step") { steps[e.i] = e.entry; showLive(); }
+    else if (e.type === "result") { live.replaceChildren(); render(e.result); return true; }
+    return false;
+  }
+  async function readStream(res) {
+    var reader = res.body.getReader(), dec = new TextDecoder(), buf = "", done = false;
+    while (!done) {
+      var part = await reader.read();
+      if (part.done) break;
+      buf += dec.decode(part.value, {stream: true});
+      var lines = buf.split("\n"); buf = lines.pop();
+      lines.forEach(function (l) { if (l.trim() && !done) done = onEvent(JSON.parse(l)); });
+    }
+    if (!done) render({status: "failed", explanation: "The answer stream ended early.", ekos_log: steps.filter(Boolean)});
+  }
+  function renderEkos(k) {
+    var box = el("div", undefined, "well well-sm");
+    box.appendChild(el("strong", "From EKOS"));
+    if (k.author) box.appendChild(el("div", "SQL written by: " + (k.author === "ekos" ? "EKOS's SQL agent" : k.author), "text-muted small"));
+    if (k.tables && k.tables.length) {
+      var ul = el("ul");
+      k.tables.forEach(function (t) {
+        var li = el("li"); li.appendChild(el("code", t.name));
+        if (t.description) li.appendChild(document.createTextNode(" — " + t.description));
+        var src = (t.evidence || []).join(", ");
+        if (t.ekos_id || src) li.appendChild(el("div", "ledger id " + (t.ekos_id || "?") + (src ? " · evidence " + src : ""), "text-muted small"));
+        ul.appendChild(li);
+      });
+      box.appendChild(ul);
+    }
+    if (k.joins && k.joins.length) {
+      box.appendChild(el("div", "Joins (EKOS foreign keys):"));
+      var uj = el("ul"); k.joins.forEach(function (j) { uj.appendChild(el("li", j.on)); }); box.appendChild(uj);
+    }
+    if (k.warnings && k.warnings.length) {
+      box.appendChild(el("div", "EKOS check warnings:", "text-warning"));
+      var uw = el("ul"); k.warnings.forEach(function (w) { uw.appendChild(el("li", w.code + ": " + w.message)); }); box.appendChild(uw);
+    }
+    if (k.note) box.appendChild(el("div", k.note, "text-muted small"));
+    if (k.remaining) box.appendChild(el("div", "Questions left today: " + k.remaining.yours + " (yours), " + k.remaining.everyone + " (everyone)", "text-muted small"));
+    out.appendChild(box);
+  }
+  async function go(kind) {
+    var q = document.getElementById("q").value;
+    busy.textContent = "Working…";
+    out.replaceChildren(); live.replaceChildren(); steps = [];
+    ticker = setInterval(function () { if (steps.some(function (x) { return x && x.running; })) showLive(); }, 500);
+    try {
+      var tok = (await (await fetch("/api/v1/security/csrf_token/", {credentials: "same-origin"})).json()).result;
+      var res = await fetch("/api/v1/ekos_ai/" + kind, {method: "POST", credentials: "same-origin",
+        headers: {"Content-Type": "application/json", "X-CSRFToken": tok}, body: JSON.stringify({question: q, stream: true, source: document.getElementById("src").value || undefined})});
+      if (res.ok && (res.headers.get("Content-Type") || "").indexOf("ndjson") >= 0) {
+        await readStream(res);
+      } else {
+        var body = await res.json();
+        render(res.ok ? body.result : {status: "failed", explanation: body.message || "Request failed."});
+      }
+    } catch (e) { render({status: "failed", explanation: "Request failed.", ekos_log: steps.filter(Boolean)}); }
+    clearInterval(ticker); live.replaceChildren();
+    busy.textContent = "";
+  }
+  // The sources a question may run on (PostgreSQL, the Iceberg lakehouse): a picker when there are several.
+  fetch("/api/v1/ekos_ai/sources", {credentials: "same-origin"}).then(function (r) { return r.json(); }).then(function (b) {
+    var list = (b && b.result) || [], sel = document.getElementById("src");
+    list.forEach(function (s) { var o = el("option", s.label); o.value = s.id; sel.appendChild(o); });
+    if (list.length > 1) document.getElementById("src-row").style.display = "";
+  }).catch(function () {});
+  document.getElementById("sql").onclick = function () { go("sql"); };
+  document.getElementById("dash").onclick = function () { go("dashboard"); };
+})();
+</script>
+{% endblock %}
