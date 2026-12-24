@@ -28,6 +28,10 @@ jobs:
           docker run --rm -u 0 -v "$PWD/tests:/t/tests:ro" -w /t --entrypoint sh ekos-superset:ci -c \
             'uv pip install -q --python /app/.venv/bin/python pytest pytest-mock freezegun \
              && /app/.venv/bin/python -m pytest -q -p no:cacheprovider --noconftest tests'
+      - name: Superset's MCP service loads (EKOS RFC 0319 P7.12)
+        run: |
+          docker run --rm --entrypoint /app/.venv/bin/python ekos-superset:ci -c \
+            'import fastmcp, superset.mcp_service.server as s; assert callable(s.run_server); print("fastmcp", fastmcp.__version__)'
       - name: Push
         if: github.event_name != 'pull_request'
         env:
