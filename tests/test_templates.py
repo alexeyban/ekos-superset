@@ -18,3 +18,13 @@ def test_every_inline_script_carries_the_csp_nonce() -> None:
             if "src=" in tag:
                 continue
             assert "csp_nonce()" in tag, f"{page.name}: inline script without the CSP nonce: {tag}"
+
+
+def test_no_page_calls_an_api_path_from_the_site_root() -> None:
+    """Under SUPERSET_APP_ROOT (/bi behind the EKOS console) a request to "/api/…" leaves Superset: the Ask page
+    answered "Request failed" to every question. Every request is built from the app root."""
+    for page in TEMPLATES.rglob("*.html"):
+        text = page.read_text()
+        assert not re.search(r"""fetch\(\s*["']/""", text), f"{page.name}: a request from the site root"
+        if "fetch(" in text:
+            assert "request.script_root" in text, f"{page.name}: requests do not use the app root"

@@ -24,6 +24,9 @@
 </div>
 <script nonce="{% if csp_nonce is defined %}{{ csp_nonce() }}{% endif %}">
 (function () {
+  // Superset may be served under a prefix (SUPERSET_APP_ROOT, e.g. /bi behind the EKOS console): every request
+  // of this page goes under it. `request.script_root` is "" at the root.
+  var root = {{ request.script_root|tojson }};
   var out = document.getElementById("out"), busy = document.getElementById("busy"), live = document.getElementById("live");
   function el(tag, text, cls) { var e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; }
   function render(r) {
@@ -140,8 +143,8 @@
     out.replaceChildren(); live.replaceChildren(); steps = [];
     ticker = setInterval(function () { if (steps.some(function (x) { return x && x.running; })) showLive(); }, 500);
     try {
-      var tok = (await (await fetch("/api/v1/security/csrf_token/", {credentials: "same-origin"})).json()).result;
-      var res = await fetch("/api/v1/ekos_ai/" + kind, {method: "POST", credentials: "same-origin",
+      var tok = (await (await fetch(root + "/api/v1/security/csrf_token/", {credentials: "same-origin"})).json()).result;
+      var res = await fetch(root + "/api/v1/ekos_ai/" + kind, {method: "POST", credentials: "same-origin",
         headers: {"Content-Type": "application/json", "X-CSRFToken": tok}, body: JSON.stringify({question: q, stream: true, source: document.getElementById("src").value || undefined})});
       if (res.ok && (res.headers.get("Content-Type") || "").indexOf("ndjson") >= 0) {
         await readStream(res);
@@ -154,7 +157,7 @@
     busy.textContent = "";
   }
   // The sources a question may run on (PostgreSQL, the Iceberg lakehouse): a picker when there are several.
-  fetch("/api/v1/ekos_ai/sources", {credentials: "same-origin"}).then(function (r) { return r.json(); }).then(function (b) {
+  fetch(root + "/api/v1/ekos_ai/sources", {credentials: "same-origin"}).then(function (r) { return r.json(); }).then(function (b) {
     var list = (b && b.result) || [], sel = document.getElementById("src");
     list.forEach(function (s) { var o = el("option", s.label); o.value = s.id; sel.appendChild(o); });
     if (list.length > 1) document.getElementById("src-row").style.display = "";
