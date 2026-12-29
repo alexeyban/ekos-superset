@@ -35,7 +35,9 @@
     if (r.question_back) out.appendChild(el("p", "Question back: " + r.question_back, "text-warning"));
     if (r.status && r.status !== "ok") out.appendChild(el("p", "Status: " + r.status, "text-danger"));
     if (r.sql) { out.appendChild(el("pre", r.sql)); }
-    if (r.url) { var a = el("a", "Open dashboard: " + r.title); a.href = r.url; out.appendChild(a); }
+    // `r.url` is a path inside Superset ("/superset/dashboard/7/", the form the bundle and Superset's own API
+    // use): the app root is added here, once.
+    if (r.url) { var a = el("a", "Open dashboard: " + r.title); a.href = root + r.url; out.appendChild(a); }
     if (r.charts) { var ul = el("ul"); r.charts.forEach(function (c) { ul.appendChild(el("li", c)); }); out.appendChild(ul); }
     if (r.columns) {
       var t = el("table", undefined, "table table-condensed table-striped"), h = el("tr");

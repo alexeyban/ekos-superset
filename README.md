@@ -127,6 +127,22 @@ docker run --rm -u 0 -v "$PWD/tests:/t/tests:ro" -w /t --entrypoint sh ekos-supe
   'uv pip install -q --python /app/.venv/bin/python pytest pytest-mock freezegun && /app/.venv/bin/python -m pytest -q --noconftest tests'
 ```
 
+### Ask on a running stack
+
+The tests above never start Superset. `scripts/ask-check.py` asks a question on a running instance in a real
+browser (Playwright), at the site root or under `SUPERSET_APP_ROOT` (`/bi` behind the EKOS console), and fails
+when a request or the "Open dashboard" link leaves the app root. Run it in both modes before an image is
+published:
+
+```bash
+scripts/ask-check.py --page http://127.0.0.1:8000/bi/ekos-ai/ --signin "<the console's one-time sign-in URL>" \
+  --sql "What are our total sales?" --dashboard "Total sales per month" --stub-dashboard 2
+ASK_CHECK_PASSWORD=… scripts/ask-check.py --page http://127.0.0.1:8088/ekos-ai/ --login analyst --sql "…"
+```
+
+A model that builds no dashboard leaves the link unchecked (exit 3); `--stub-dashboard <id>` checks the link
+against the server's answer shape for an existing dashboard, and says so.
+
 ### Upgrading from the 4.1.1 fork
 
 - Set `FLASK_APP_MUTATOR` as above; every `EKOS_AI_*` setting keeps its name and meaning.
